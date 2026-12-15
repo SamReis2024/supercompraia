@@ -6,24 +6,86 @@ import Tesseract from 'tesseract.js';
 import { OCRResult, LabelData } from '../types';
 
 // Função para extrair preço do texto
-function extractPrice(text: string): number | null {
-  // Padrões comuns de preço no Brasil
+export function extractPrice(text: string): number | null {
+  // Normalizar texto: remover quebras de linha extras e espaços
+  const normalizedText = text.replace(/\s+/g, ' ').trim();
+
+  // Padrões comuns de preço no Brasil (mais abrangentes)
   const pricePatterns = [
-    /R\$\s*(\d+(?:[.,]\d{2})?)/, // R$ 10,50
-    /(\d+(?:[.,]\d{2}))\s*(?:real|Real|R\$)/i,
-    /(\d+)\s*reais?\s*(\d{2})?/,
-    /\$\((\d+(?:[.,]\d{2})?)/, // $10.50
+    // Formato: R$ 10,50 ou R$10,50 (com vírgula como decimal)
+    /R\$\s*(\d{1,3}(?:\.\d{3})?,\d{2}|\d+(?:[.,]\d{2})?)/,
+    // Formato: 10,50 R$ ou 10.50 $ (sem symbol inicial)
+    /(\d+(?:[.,]\d{2}))\s*R\$/i,
+    // Formato: 10 reais, 10 reais (português)
+    /(\d+(?:[.,]\d{2})?)\s*reais?/i,
+    // Formato: $10.50 (dólar americano)
+    /\$\s*(\d+(?:[.,]\d{2})?)/,
+    // Formato: 10.50 (apenas número com decimal)
+    /(?!^[^\d]*\d*$)(?:^|\s)((\d+)\.(\d{2}))(?!\d)/,
   ];
 
   for (const pattern of pricePatterns) {
-    const match = text.match(pattern);
+    const match = normalizedText.match(pattern);
     if (match) {
       let priceStr = match[1];
-      // Substitui vírgula por ponto para conversão
-      priceStr = priceStr.replace(',', '.');
+
+      // Limpar qualquer caractere não numérico exceto vírgula e ponto
+      priceStr = priceStr.replace(/[^\d,.]/g, '');
+
+      // Determinar se é vírgula ou ponto como decimal
+      const lastComma = priceStr.lastIndexOf(',');
+      const lastDot = priceStr.lastIndexOf('.');
+
+      if (lastComma > lastDot) {
+        // Vírgula é decimal (formato brasileiro: 10,50)
+        const parts = priceStr.split(',');
+        if (parts.length === 2 && parts[1].length === 2) {
+          priceStr = parts[0].replace(/\./g, '') + '.' + parts[1];
+        } else {
+          priceStr = priceStr.replace(',', '.');
+        }
+      } else if (lastDot > lastComma) {
+        // Ponto é decimal (formato americano: 10.50)
+        priceStr = priceStr.replace(/\./g, '');
+        if (match[0].includes(',')) {
+          // Se também tem vírgula, ela é separadora de milhares
+          priceStr = priceStr;
+        }
+      } else {
+        priceStr = priceStr.replace(/[.,]/g, '');
+      }
+
       const price = parseFloat(priceStr);
-      if (!isNaN(price) && price >= 0) {
+      if (!isNaN(price) && price >= 0 && price < 1000000) { // Limite razoável R$ 10.000
         return Math.round(price * 100); // Retorna em centavos
+      }
+    }
+  }
+
+  // Último recurso: procurar qualquer número com 2 casas decimais
+  // Procura por preços sem R$ - formato XXXX,XX ou XXXX.XX
+  const fallbackPatterns = [
+    /\b(\d{1,3}(?:\.\d{3})?,\d{2})\b/,  // Formato brasileiro: 10,50 ou 1.234,56
+    /\b(\d{1,3}(?:,\d{3})?\.\d{2})\b/,  // Formato americano: 10.50 ou 1,234.50
+  ];
+
+  for (const pattern of fallbackPatterns) {
+    const match = normalizedText.match(pattern);
+    if (match) {
+      let priceStr = match[1];
+
+      // Detectar se é formato brasileiro (vírgula como decimal)
+      if (priceStr.includes(',') && priceStr.lastIndexOf(',') > priceStr.lastIndexOf('.')) {
+        priceStr = priceStr.replace(/\./g, '').replace(',', '.');
+      } else if (priceStr.includes('.')) {
+        priceStr = priceStr.replace(/,/g, '');
+      } else {
+        priceStr = priceStr.replace(',', '.');
+      }
+
+      const price = parseFloat(priceStr);
+      if (!isNaN(price) && price > 0) {
+        return Math.round(price * 100);
       }
     }
   }
@@ -32,33 +94,131 @@ function extractPrice(text: string): number | null {
 }
 
 // Função para extrair nome do produto do texto
-function extractProductName(text: string): string | null {
-  // Remove linhas que provavelmente não são nomes (preços, unidades)
-  const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 2);
+export function extractProductName(text: string): string | null {
+  // Normalizar texto
+  const normalizedText = text.trim();
+
+  // Remover quebras de linha e dividir em linhas
+  const lines = normalizedText.split('\n')
+    .map(l => l.trim())
+    .filter(l => l.length > 0)
+    .filter(l => l.length <= 100); // Ignorar linhas muito longas (provavelmente não são nomes)
+
+  // Palavras que NÃO devem estar no nome do produto
+  const excludePatterns = [
+    /R\$/i,           // Símbolo de real
+    /real/i,         // "real" ou "reais"
+    /kg/i,           // Quilograma
+    /g/i,            // Grama
+    /l\/l/i,         // Litro/litro
+    /ml/i,           // Mililitro
+    /^un(\.?$|idade)?$/i, // "un", "un.", "unidade"
+    /unid/i,         // "unid"
+    /^\d+$/,         // Apenas números
+    /^\s*\d+\s*$/,   // Apenas números com espaços
+  ];
 
   // Procura por linhas que parecem nomes de produtos
   for (const line of lines) {
-    // Ignora linhas que são preços
-    if (/\d+[\.,]?\d*\s*(real|R\$|\$)/i.test(line)) continue;
-    // Ignora linhas com "unidade", "kg", "g", "l", "ml"
-    if (/^(unidade|kg|g|l|ml)$/i.test(line)) continue;
+    // Ignorar linhas com preços
+    if (excludePatterns.some(p => p.test(line))) continue;
 
-    // Se a linha tiver mais de 3 caracteres e não parecer ser um preço, é um nome possível
-    if (line.length >= 3 && !/^\d+$/.test(line)) {
-      return line;
+    // Ignorar linhas que são apenas números
+    if (/^\s*\d+(?:[.,]\d{2})?\s*$/.test(line)) continue;
+
+    // Linha válida de nome
+    if (line.length >= 2 && line.length <= 60) {
+      // Verificar se não é um preço sem símbolo
+      if (!/^\d+(?:[.,]\d{2})?$/.test(line)) {
+        // Limpar caracteres excessivos
+        const cleanName = line
+          .replace(/[^\w\s\-áéíóúãõçâêîôûñàèìòùÿäëïöü]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        if (cleanName.length >= 2) {
+          return cleanName;
+        }
+      }
     }
+  }
+
+  // Estratégia alternativa: extrair texto entre preço e unidade
+  // Se o texto principal contém preço no início ou fim, ajudar a encontrar o nome
+  const firstLine = lines[0] || '';
+
+  // Se a primeira linha tem preço, tentar pegar o restante
+  const priceMatch = firstLine.match(/^(R\$\s*[0-9.,]+|\d+(?:[.,]\d{2})?\s*(?:real|R\$|\$)?)/i);
+  if (priceMatch) {
+    const afterPrice = firstLine.substring(priceMatch[0].length).trim();
+    if (afterPrice && afterPrice.length >= 2) {
+      return afterPrice;
+    }
+  }
+
+  // Usar o texto completo se temos certeza que não é apenas preço/unidade
+  if (normalizedText.length > 5 && !excludePatterns.some(p => p.test(normalizedText))) {
+    const cleaned = normalizedText.substring(0, 100);
+    return cleaned;
   }
 
   return null;
 }
 
 // Função para extrair unidade do produto
-function extractUnit(text: string): string | null {
-  const units = ['kg', 'g', 'l', 'ml', 'un', 'pacote', 'embalagem', 'frasco'];
+export function extractUnit(text: string): string | null {
+  // Buscar unidades em linhas separadas ou isoladas
+  // Procurar por unidades precedidas por número ou em sua própria linha
+  const lines = text.split('\n').map(l => l.trim().toLowerCase());
 
-  for (const unit of units) {
-    if (text.toLowerCase().includes(unit)) {
-      return unit;
+  // Função auxiliar para detectar unidade em uma linha
+  const detectUnitInLine = (line: string): string | null => {
+    // Verificar se a linha termina com unidade após número
+    const unitAfterNumber = line.match(/\d\s*(ml|kg|l|g|un)$/);
+    if (unitAfterNumber) return unitAfterNumber[1];
+
+    // Verificar se a linha contém unidade isolada (não parte de outra palavra)
+    // Usar regex que exige que a unidade não seja parte de uma palavra maior
+    const standaloneUnits = [
+      { pattern: /^\s*ml\s*$/, unit: 'ml' },
+      { pattern: /^\s*kg\s*$/, unit: 'kg' },
+      { pattern: /^\s*l\s*$/, unit: 'l' },
+      { pattern: /^\s*g\s*$/, unit: 'g' },
+      { pattern: /^\s*un\b\s*$/, unit: 'un' },
+      { pattern: /^\s*pacote\b\s*$/, unit: 'pacote' },
+      { pattern: /^\s*embalagem\b\s*$/, unit: 'embalagem' },
+      { pattern: /^\s*frasco\b\s*$/, unit: 'frasco' },
+    ];
+
+    for (const { pattern, unit } of standaloneUnits) {
+      if (pattern.test(line)) return unit;
+    }
+
+    return null;
+  };
+
+  // Procurar em todas as linhas
+  for (const line of lines) {
+    const unit = detectUnitInLine(line);
+    if (unit) return unit;
+  }
+
+  // Último recurso: verificar se há alguma unidade mencionada
+  // Buscar por unidade após um número
+  const globalPatterns = [
+    /\d\s*ml\b/,
+    /\d\s*kg\b/,
+    /\d\s*l\b/,
+    /\d\s*g\b/,
+    /\d\s*un\b/,
+  ];
+
+  for (const pattern of globalPatterns) {
+    const match = text.toLowerCase().match(pattern);
+    if (match) {
+      // Extrair a unidade do match
+      const unitMatch = match[0].match(/(ml|kg|l|g|un)$/);
+      if (unitMatch) return unitMatch[1];
     }
   }
 
@@ -66,7 +226,7 @@ function extractUnit(text: string): string | null {
 }
 
 // Função para extrair marca do texto
-function extractBrand(text: string): string | null {
+export function extractBrand(text: string): string | null {
   const commonBrands = [
     'nestlé', 'pepsi', 'cocacolá', 'pepsi', 'guaraná', 'arctica',
     'itambe', 'parazão', 'carrefour', 'extra', 'pão de queijo',
@@ -107,7 +267,9 @@ export async function processImage(
       imageData,
       'por', // idioma português
       onProgress ? {
-        logger: onProgress
+        logger: (info: Tesseract.LoggerMessage) => {
+          onProgress({ progress: info.progress, status: info.status });
+        }
       } : undefined
     );
 
@@ -123,7 +285,7 @@ export async function processImage(
     const confidence = ocrResult.confidence;
 
     if (!productName) {
-      throw new Error('Não foi possível extrair o nome do produto. Tente refazer a foto.');
+      throw new Error('Não foi possível extrair o nome do produto. Tente refazer a foto com melhor iluminação.');
     }
 
     // Se não encontrar preço, usa 0 (precisa ser ajustado manualmente)

@@ -119,7 +119,14 @@ export default function Camera() {
       toast.success('Imagem processada com sucesso!');
     } catch (error: any) {
       console.error('Erro no processamento:', error);
-      toast.error(error.message || 'Erro ao processar imagem');
+      // Mostrar mensagem de erro mais específica
+      if (error.message?.includes('nome do produto')) {
+        toast.error('Não reconhecemos o nome do produto. Tente refazer a foto com melhor iluminação.');
+      } else if (error.message?.includes('API')) {
+        toast.error('Problema com o reconhecimento de texto. Verifique a imagem e tente novamente.');
+      } else {
+        toast.error(error.message || 'Erro ao processar imagem. Tente novamente.');
+      }
       setOcrStatus('error');
     }
   };
@@ -308,12 +315,40 @@ export default function Camera() {
         </div>
       )}
 
-      {/* Error State */}
-      {ocrStatus === 'error' && (
+      {/* Error State - OCR Failure */}
+      {ocrStatus === 'error' && processedData && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-          <p className="text-red-600 text-sm">
-            Ocorreu um erro ao processar a imagem. Tente novamente.
+          <p className="text-red-600 text-sm mb-2">
+            Não foi possível extrair os dados da etiqueta.
           </p>
+          {processedData.rawText && (
+            <p className="text-xs text-gray-600 mb-2">
+              Texto detectado: "{processedData.rawText.substring(0, 50)}{processedData.rawText.length > 50 ? '...' : ''}"
+            </p>
+          )}
+          <button
+            onClick={retakePhoto}
+            className="w-full bg-red-600 text-white py-2 rounded-lg flex items-center justify-center gap-2 hover:bg-red-700"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Refazer a foto</span>
+          </button>
+        </div>
+      )}
+
+      {/* Error State - OCR Failed Completely */}
+      {ocrStatus === 'error' && !processedData && (
+        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+          <p className="text-red-600 text-sm mb-2">
+            Ocorreu um erro ao processar a imagem.
+          </p>
+          <button
+            onClick={retakePhoto}
+            className="w-full bg-red-600 text-white py-2 rounded-lg flex items-center justify-center gap-2 hover:bg-red-700"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Refazer a foto</span>
+          </button>
         </div>
       )}
 
