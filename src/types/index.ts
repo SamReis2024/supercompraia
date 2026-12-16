@@ -90,6 +90,31 @@ export interface LabelData {
   price: number; // em centavos (obrigatório após OCR)
   unit?: string;
   confidence: number;
+  // Preços detectados - para permitir escolha entre varejo e atacado
+  detectedPrices?: DetectedPrices;
+}
+
+// Preço de varejo (preço normal da loja)
+export interface RetailPrice {
+  type: 'retail';
+  price: number; // em centavos
+  label: string; // texto original da etiqueta (ex: "R$ 5,90")
+}
+
+// Preço de atacado (preço em quantidade)
+export interface WholesalePrice {
+  type: 'wholesale';
+  price: number; // em centavos
+  quantity: number; // quantidade mínima
+  unit: string; // unidade da quantidade (kg, g, l, ml, un)
+  label: string; // texto original da etiqueta
+}
+
+// Preços detectados na etiqueta
+export interface DetectedPrices {
+  retail?: RetailPrice;
+  wholesale?: WholesalePrice;
+  primaryPrice: number; // preço a ser usado (retail por padrão)
 }
 
 // Status da câmera

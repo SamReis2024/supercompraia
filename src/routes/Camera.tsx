@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import { Camera as CameraIcon, RefreshCw, Check, X, Play, StopCircle } from 'lucide-react';
+import { Camera as CameraIcon, RefreshCw, Check, X, Play, StopCircle, Brain, Zap } from 'lucide-react';
 import { useProducts, useAddProduct, useAddToCart } from '../hooks';
 import { processImage } from '../services/ocrService';
+import { aiAnalysisService } from '../services/aiAnalysisService';
 import { CameraStatus, OCRStatus, LabelData } from '../types';
 import LabelForm from '../components/LabelForm';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -15,6 +16,7 @@ export default function Camera() {
   const [processedData, setProcessedData] = useState<LabelData | null>(null);
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [stream, setStream] = useState<MediaStream | null>(null);
+  const [isUsingAI, setIsUsingAI] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -109,14 +111,23 @@ export default function Camera() {
       const blob = await response.blob();
       const file = new File([blob], 'label.jpg', { type: 'image/jpeg', lastModified: Date.now() });
 
-      const data = await processImage(file, (m) => {
-        console.log(`OCR: ${m.status} - ${Math.round(m.progress * 100)}%`);
-      });
+      if (isUsingAI) {
+        // Usar serviço de análise avançada via IA
+        const aiResult = await aiAnalysisService.analyzeImage(file, (m) => {
+          console.log(`AI Analysis: ${m.status} - ${Math.round(m.progress * 100)}%`);
+        });
+        setProcessedData(aiResult.toLabelData());
+      } else {
+        // Usar OCR padrão
+        const data = await processImage(file, (m) => {
+          console.log(`OCR: ${m.status} - ${Math.round(m.progress * 100)}%`);
+        });
+        setProcessedData(data);
+      }
 
-      setProcessedData(data);
       setShowConfirmation(true);
       setOcrStatus('completed');
-      toast.success('Imagem processada com sucesso!');
+      toast.success(`Imagem processada com sucesso! ${isUsingAI ? 'Análise avançada' : 'OCR padrão'}`);
     } catch (error: any) {
       console.error('Erro no processamento:', error);
       // Mostrar mensagem de erro mais específica
@@ -245,6 +256,49 @@ export default function Camera() {
         </div>
       )}
 
+      {/* Toggle entre OCR e IA */}
+      {capturedImage && !showConfirmation && ocrStatus === 'completed' && processedData && (
+        <div className="bg-gray-100 rounded-lg p-3 mb-4">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-gray-700">Modo de Análise</span>
+            <div className="flex items-center bg-white rounded-lg p-1">
+              <button
+                onClick={() => setIsUsingAI(false)}
+                className={`px-3 py-1 text-sm rounded-md transition-colors ${
+                  !isUsingAI
+                    ? 'bg-blue-600 text-white'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <div className="flex items-center gap-1">
+                  <Zap className="w-4 h-4" />
+                  <span>OCR Padrão</span>
+                </div>
+              </button>
+              <button
+                onClick={() => setIsUsingAI(true)}
+                className={`px-3 py-1 text-sm rounded-md transition-colors ${
+                  isUsingAI
+                    ? 'bg-purple-600 text-white'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <div className="flex items-center gap-1">
+                  <Brain className="w-4 h-4" />
+                  <span>IA Avançada</span>
+                </div>
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 mt-1">
+            {isUsingAI
+              ? 'Análise avançada com heurísticas de reconhecimento de preços e unidades'
+              : 'Reconhecimento padrão de texto da etiqueta'
+            }
+          </p>
+        </div>
+      )}
+
       {/* Processed Image Preview */}
       {capturedImage && !showConfirmation && ocrStatus === 'completed' && processedData && (
         <div className="space-y-4">
@@ -307,9 +361,14 @@ export default function Camera() {
           {!showConfirmation && (
             <button
               onClick={processCapturedImage}
-              className="flex-1 bg-blue-600 text-white py-2 rounded-lg flex items-center justify-center gap-2 hover:bg-blue-700"
+              className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-2 hover:opacity-90 transition-colors ${
+                isUsingAI
+                  ? 'bg-purple-600 hover:bg-purple-700'
+                  : 'bg-blue-600 hover:bg-blue-700'
+              }`}
             >
-              <span>Processar</span>
+              {isUsingAI && <Brain className="w-4 h-4" />}
+              <span>{isUsingAI ? 'Analisar com IA' : 'Processar'}</span>
             </button>
           )}
         </div>

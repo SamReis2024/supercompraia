@@ -40,7 +40,8 @@ src/
 │   ├── LoadingSpinner.tsx # Spinner de loading
 │   └── ProgressBar.tsx  # Barra de progresso genérica
 ├── services/            # Serviços externos
-│   └── ocrService.ts    # Serviço OCR
+│   ├── ocrService.ts    # Serviço OCR
+│   └── aiAnalysisService.ts    # Serviço de análise avançada de IA
 ├── stores/              # Gerenciamento de estado
 │   └── database.ts      # Banco de dados IndexedDB
 ├── utils/               # Funções utilitárias
@@ -72,6 +73,35 @@ npm run build    # Build para produção
 npm run preview  # Preview do build
 npm test         # Executar testes
 ```
+
+## Recursos de Análise de IA
+
+### Análise Avançada de Etiquetas
+
+O aplicativo oferece dois modos de processamento de imagens:
+
+1. **OCR Padrão** (gratuito) - Usa Tesseract.js para reconhecimento de texto
+2. **IA Avançada** (gratuito) - Combina OCR com heurísticas avançadas para:
+   - Detecção de múltiplos preços (varejo vs atacado)
+   - Reconhecimento de marcas conhecidas
+   - Extração de unidades de medida
+   - Tratamento de erros comuns do OCR
+
+### Como Usar
+
+No leitor de etiquetas:
+1. Tire uma foto da etiqueta
+2. Clique no toggle "Modo de Análise" para escolher entre OCR Padrão ou IA Avançada
+3. Clique em "Processar" (ou "Analisar com IA")
+4. O formulário mostrará as informações extraídas com opções de preço
+
+### Detecção de Preços
+
+Para etiquetas com dois preços:
+- **Preço Varejo** - Preço por unidade única (maior valor)
+- **Preço de Atacado** - Preço por quantidade (menor valor, quantidade > 1)
+
+Exemplo: R$ 12,49 (unidade) vs R$ 9,99 (6 unidades)
 
 ## Desenvolvimento Offline
 

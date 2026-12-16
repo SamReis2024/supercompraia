@@ -1,8 +1,10 @@
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { LabelData, CATEGORIES } from '../types';
+import { LabelData, CATEGORIES, DetectedPrices } from '../types';
 import { LabelDataSchema } from '../utils/validation';
 import { toast } from 'react-hot-toast';
+import { formatCurrency } from '../utils/calculations';
+import { useState, useMemo } from 'react';
 
 interface LabelFormProps {
   initialData: LabelData;
@@ -19,11 +21,15 @@ type LabelFormData = {
 };
 
 export default function LabelForm({ initialData, onSubmit, onCancel }: LabelFormProps) {
+  const [priceType, setPriceType] = useState<'retail' | 'wholesale'>('retail');
+
   const {
     register,
     handleSubmit,
     watch,
-    formState: { errors }
+    formState: { errors },
+    setValue,
+    getValues
   } = useForm<LabelFormData>({
     resolver: zodResolver(LabelDataSchema),
     defaultValues: {
@@ -37,19 +43,58 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
 
   const watchPrice = watch('price');
 
+  // Calcular qual preço usar baseado na escolha
+  const selectedPrice = useMemo(() => {
+    if (!initialData.detectedPrices) return initialData.price;
+
+    if (priceType === 'retail' && initialData.detectedPrices.retail) {
+      return initialData.detectedPrices.retail.price / 100;
+    }
+    if (priceType === 'wholesale' && initialData.detectedPrices.wholesale) {
+      return initialData.detectedPrices.wholesale.price / 100;
+    }
+    return initialData.price;
+  }, [initialData, priceType]);
+
+  // Atualizar preço quando o tipo muda
+  const handlePriceTypeChange = (type: 'retail' | 'wholesale') => {
+    if (!initialData.detectedPrices) return;
+
+    setPriceType(type);
+    const newPrice = type === 'retail'
+      ? initialData.detectedPrices.retail?.price
+      : initialData.detectedPrices.wholesale?.price;
+
+    if (newPrice) {
+      setValue('price', newPrice / 100);
+    }
+  };
+
   const handleFormSubmit = (data: LabelFormData) => {
-    if (!data.price || data.price < 0) {
-      toast.error('Preço é obrigatório');
+    // Preço é obrigatório - não pode ser 0 ou negativo (0 significa OCR não detectou)
+    // Quando price é 0, o OCR não conseguiu extrair o preço
+    if (!data.price || data.price <= 0) {
+      toast.error('Não foi possível extrair o preço da etiqueta. Por favor, insira manualmente.');
       return;
+    }
+
+    // Determinar preço final baseado na escolha
+    let finalPrice = data.price * 100; // já em centavos
+    let unit = data.unit;
+
+    if (initialData.detectedPrices?.wholesale && priceType === 'wholesale') {
+      finalPrice = initialData.detectedPrices.wholesale.price;
+      unit = initialData.detectedPrices.wholesale.unit;
     }
 
     const formDataWithCents: LabelData = {
       ...initialData,
       productName: data.productName,
       brand: data.brand || undefined,
-      price: Math.round(data.price * 100), // Converte para centavos
-      unit: data.unit,
-      confidence: initialData.confidence
+      price: finalPrice,
+      unit: unit as any,
+      confidence: initialData.confidence,
+      selectedPriceType: priceType
     };
     onSubmit(formDataWithCents);
   };
@@ -142,6 +187,62 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
           ))}
         </select>
       </div>
+
+      {/* Seção de escolha de preço (Varejo vs Atacado) */}
+      {initialData.detectedPrices?.wholesale && (
+        <div className="bg-gray-50 rounded-lg p-4">
+          <h3 className="text-sm font-medium text-gray-700 mb-3">Escolher Tipo de Preço</h3>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => handlePriceTypeChange('retail')}
+              className={`w-full p-3 rounded-lg border-2 transition-colors ${
+                priceType === 'retail'
+                  ? 'border-blue-500 bg-blue-50'
+                  : 'border-gray-200 hover:border-gray-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="text-left">
+                  <div className="font-medium text-gray-900">Preço Varejo (Unidade Única)</div>
+                  <div className="text-sm text-gray-500">
+                    {initialData.detectedPrices.retail &&
+                      `R$ ${(initialData.detectedPrices.retail.price / 100).toFixed(2)}`}
+                  </div>
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handlePriceTypeChange('wholesale')}
+              className={`w-full p-3 rounded-lg border-2 transition-colors ${
+                priceType === 'wholesale'
+                  ? 'border-green-500 bg-green-50'
+                  : 'border-gray-200 hover:border-gray-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="text-left">
+                  <div className="font-medium text-gray-900">Preço de Atacado</div>
+                  <div className="text-sm text-gray-500">
+                    {initialData.detectedPrices.wholesale && (
+                      <>
+                        {`R$ ${(initialData.detectedPrices.wholesale.price / 100).toFixed(2)} por ${initialData.detectedPrices.wholesale.quantity}${initialData.detectedPrices.wholesale.unit}`}
+                        {initialData.detectedPrices.retail && (
+                          <span className="text-green-600 block">
+                            Economia: ~{((initialData.detectedPrices.retail.price - initialData.detectedPrices.wholesale.price) / initialData.detectedPrices.retail.price * 100).toFixed(1)}%
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex justify-end space-x-2 pt-4">
         <button
