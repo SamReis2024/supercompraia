@@ -350,322 +350,205 @@ export function detectMultiplePrices(text: string): DetectedPrices {
   // 1. Procurar por pares de preços em contexto de varejo/atacado
   // 2. Se não houver contexto claro, comparar preços encontrados
 
-  // Primeiro, procurar por linha que contenha preços separados por espaço
-  // (formato típico de etiquetas: ": 112,49 9,99")
-  // Aceita ambos formatos: com vírgula (BR) ou ponto (erro OCR) como decimal
-  const pricePairRegex = /(\d{1,3}(?:\.\d{3})?[,.]\d{2})\s+(\d{1,3}(?:\.\d{3})?[,.]\d{2})/;
-  const pricePairMatch = text.match(pricePairRegex);
-  if (pricePairMatch) {
-    // Temos dois preços em uma mesma linha - é o formato de etiqueta com varejo/atacado
-    // No Brasil, as etiquetas geralmente mostram:
-    // - Preço VAREJO (unidade única ou menor quantidade, mais caro por unidade)
-    // - Preço ATACADO (quantidade maior, mais barato por unidade)
-    // Ex: "12,49 9,99 6un" -> Varejo R$12,49, Atacado R$9,99 por 6 unidades
-    const price1Str = pricePairMatch[1];
-    const price2Str = pricePairMatch[2];
+  // PRIMEIRO PASSO: Procurar por contexto de "unidade" ou "etiqueta"
+  // Muitas vezes o OCR lê "UNIDADE" ou "atacado" em linhas separadas
+  const textLower = text.toLowerCase();
 
-    const price1 = parsePriceToCents(price1Str);
-    const price2 = parsePriceToCents(price2Str);
+  // Verificar se há menção de multiplicação (6 unidades, 12 unidades, etc.)
+  let qty = 1;
+  let unit = 'un';
 
-    if (price1 !== null && price2 !== null) {
-      // Detectar quantidade mínima para o atacado
-      let qty = 1;
-      let unit = 'un';
+  // Padrões comuns de quantidade em etiquetas:
+  // - "6UN", "6 un", "12 unidades", "FD6", "12X"
+  // - Linha separada com apenas número + unidade
+  // - Linha com "unidades", "un.", "unid"
 
-      // Procurar por padrões como "FD6", "6UN", "6 un", "6X", "5kg", etc.
-      const textLower = text.toLowerCase();
-
-      // 1. Procurar por "FD6" (FARDO 6 unidades) - padrão comum em etiquetas de supermercado
-      const fdMatch = textLower.match(/fd\s*(\d{1,3})/i);
-      if (fdMatch) {
-        qty = parseInt(fdMatch[1], 10);
-        unit = 'un';
-      } else {
-        // 2. Procurar por número + unidade em linhas separadas
-        // Procurar especificamente por padrões como "6UN", "6 un", "FD6", etc.
-        const unitQtyPattern = /(\d{1,3})\s*(un|kg|g|l|ml)\b/i;
-        // Procurar linhas com apenas número + unidade (sem R$)
-        for (const line of lines) {
-          const match = line.match(unitQtyPattern);
-          if (match) {
-            const num = parseInt(match[1], 10);
-            // Só considerar se o número for > 1 E a unidade não estiver em um preço
-            if (num > 1 && !line.includes('R$')) {
-              qty = num;
-              const foundUnit = match[2]?.toLowerCase();
-              if (foundUnit && foundUnit !== 'unidade') {
-                unit = foundUnit;
-              }
-              break;
-            }
-          }
-        }
-
-        // 3. Procurar por "X kg" ou "X un" em linhas curtas
-        if (qty === 1) {
-          for (const line of lines) {
-            // Linhas curtas com quantidade + unidade
-            if (line.length <= 10 && !line.includes('R$')) {
-              const shortQtyPattern = /(\d{1,3})\s*(un|kg|g|l|ml)/i;
-              const match = line.match(shortQtyPattern);
-              if (match) {
-                const num = parseInt(match[1], 10);
-                if (num > 1) {
-                  qty = num;
-                  const foundUnit = match[2]?.toLowerCase();
-                  if (foundUnit) {
-                    unit = foundUnit;
-                  }
-                  break;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Determinar qual é o varejo e qual é o atacado
-      // Na etiqueta brasileira de supermercado:
-      // - O PRIMEIRO preço (price1, à esquerda) é o VAREJA (preço unidade única)
-      // - O SEGUNDO preço (price2, à direita) é o ATACADO (preço por quantidade maior)
-      // Ex: "12,49 9,99 6un" -> Varejo R$12,49, Atacado R$9,99
-      let retailPrice = price1;
-      let wholesalePrice = price2;
-      let retailLabel = price1Str;
-      let wholesaleLabel = price2Str;
-
-      const result: DetectedPrices = {
-        retail: {
-          type: 'retail',
-          price: retailPrice,
-          label: retailLabel
-        },
-        primaryPrice: retailPrice
-      };
-
-      // Incluir atacado se houver quantidade maior que 1
-      if (qty > 1) {
-        result.wholesale = {
-          type: 'wholesale',
-          price: wholesalePrice,
-          quantity: qty,
-          unit: unit,
-          label: wholesaleLabel
-        };
-      }
-
-      return result;
+  // 1. Procurar por "6UN", "6 un", "12 un", "6 unidades", "12 UNIDADES" - padrão "número + un"
+  // Capturar variações: un, unidades, unid, UN, UNIDADES
+  // Usar negative lookbehind para não pegar números que são parte de preços (ex: 99 em 5,99)
+  const unQtyPattern = /(?<![\d.,])(\d{1,3})\s*(?:un|unid|unidade|unidades)\b/gi;
+  let unQtyMatch;
+  while ((unQtyMatch = unQtyPattern.exec(text)) !== null) {
+    const num = parseInt(unQtyMatch[1], 10);
+    if (num > 1) {
+      qty = num;
+      unit = 'un';
+      break;
     }
   }
 
-  // Alternativa: procurar todos os preços e identificar os dois principais
-  // Incluir padrões com vírgula (formato BR) e ponto (formato que OCR erra)
-  const prices: Array<{ label: string; price: number; lineIndex: number }> = [];
+  // 2. Procurar por "6kg", "500g", "2L" - padrão de peso/volume
+  // Usar negative lookbehind para não pegar números de preços
+  const weightQtyPattern = /(?<![\d.,])(\d{1,3})\s*(kg|g|l|ml)\b/gi;
+  let weightQtyMatch;
+  while ((weightQtyMatch = weightQtyPattern.exec(text)) !== null) {
+    const num = parseInt(weightQtyMatch[1], 10);
+    const foundUnit = weightQtyMatch[2].toLowerCase();
+    // Priorizar quantidades maiores que 1
+    if (num > 1) {
+      qty = num;
+      unit = foundUnit;
+      break;
+    }
+  }
 
-  // Padrões de preço - considerar vírgula como decimal BR, mas também ponto como erro OCR
-  // Formato com vírgula: 12,49 (BR)
+  // 3. Procurar por "FD6", "FARDO 6" - padrão de supermercado (tem prioridade sobre peso)
+  const fdMatch = textLower.match(/fd\s*(\d{1,3})/i);
+  if (fdMatch) {
+    qty = parseInt(fdMatch[1], 10);
+    unit = 'un';
+  }
+
+  // 4. Procurar linhas curtas com quantidade + unidade
+  for (const line of lines) {
+    if (line.length <= 10 && !line.toLowerCase().includes('r$')) {
+      const shortQtyMatch = line.match(/(\d{1,3})\s*(un|kg|g|l|ml)/i);
+      if (shortQtyMatch) {
+        const num = parseInt(shortQtyMatch[1], 10);
+        if (num > 1) {
+          qty = num;
+          const foundUnit = shortQtyMatch[2]?.toLowerCase();
+          if (foundUnit) {
+            unit = foundUnit;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // Agora procurar por preços - aceitar formatos com vírgula ou ponto
+  // O OCR pode errar e converter vírgula para ponto
+
+  // Primeiro, procurar por preços isolados que parecem preços de atacado
+  // (preço menor, geralmente com valor por unidade maior)
+  // Procurar por padrões como "1,19" ou "2,99" ou "0,89" seguidos de "%" ou "unidades"
+
+  // Limpar texto de caracteres estranhos que podem estar embutidos com preços
+  const cleanedText = text
+    .replace(/\s*\)\s*/g, ' ')  // Remover parênteses direitos
+    .replace(/\s*\(\s*/g, ' ')  // Remover parênteses esquerdos
+    .replace(/["']/g, ' ')      // Remover aspas
+    .replace(/%\s*\)/g, ' ')    // Remover padrões como "2%)"
+    .replace(/%/g, ' ')         // Remover porcentagens isoladas
+    // Remover dígitos isolados de 1 dígito entre espaços (provável lixo OCR como "2" em "1,19 2%")
+    // Mas não remover se seguido de unidade (ex: "6 UN")
+    .replace(/\s\d(?=\s+(?:un|unid|unidade|unidades|kg|g|l|ml)\b)/g, ' ') // Proteger números antes de unidades
+    .replace(/\s\d\s(?!\w)/g, ' ') // Remover dígito isolado apenas se não seguido de letra
+    .replace(/\s+/g, ' ')       // Normalizar múltiplos espaços
+    .trim();
+
+  // Procurar preços no formato R$X,XX ou apenas X,XX ou X.XX
+  // Padrão brasileiro: vírgula como decimal
   const pricePatterns = [
-    /(?:^|\s)(\d{1,3}(?:\.\d{3})?,\d{2})(?![\d,])/gi,
-    // Formato com ponto: 12.49 (pode ser erro OCR que converte vírgula para ponto)
-    // Regex simples que captura números como 12.49, 9.99, 123.45, etc.
-    /(\d{1,3}\.\d{2})(?![\d,])/gi,
+    // Formato com R$: R$ 1,19, R$1,19, R$ 1.19 (erro OCR)
+    /(?:R\$\s*)(\d{1,3}(?:\.\d{3})?[,.]\d{2})/gi,
+    // Formato apenas com vírgula: 1,19, 12,49
+    /(?<!\d)(\d{1,3}(?:\.\d{3})?,\d{2})(?!\d)/gi,
+    // Formato com ponto (erro OCR que converte vírgula): 1.19 -> 1,19
+    /(?<!\d)(\d{1,3}\.\d{2})(?!\d)/gi
   ];
 
-  for (const priceRegex of pricePatterns) {
-    let match;
-    const textForMatch = text;
-    while ((match = priceRegex.exec(textForMatch)) !== null) {
-      const priceStr = match[1];
-      const priceInCents = parsePriceToCents(priceStr);
+  const pricesFound: Array<{ label: string; value: number; lineIndex: number }> = [];
 
-      if (priceInCents !== null && priceInCents > 0) {
-        const lineIndex = text.substring(0, match.index).split('\n').length - 1;
+  for (const pattern of pricePatterns) {
+    let match;
+    while ((match = pattern.exec(cleanedText)) !== null) {
+      const priceStr = match[1];
+      const value = parsePriceToCents(priceStr);
+      if (value !== null && value > 0) {
+        const lineIndex = cleanedText.substring(0, match.index).split('\n').length - 1;
         // Evitar duplicatas
-        if (!prices.some(p => p.price === priceInCents && p.lineIndex === lineIndex)) {
-          prices.push({
-            label: priceStr,
-            price: priceInCents,
-            lineIndex
-          });
+        if (!pricesFound.some(p => p.value === value && p.lineIndex === lineIndex)) {
+          pricesFound.push({ label: priceStr, value, lineIndex });
         }
       }
     }
   }
 
-  // Remover preços muito próximos (provavelmente são valores calculados como subtotal)
-  // Manter apenas os dois preços mais distintos
-  const uniquePrices = prices.filter((p, i) => {
-    // Manter se não temos preços anteriormente adicionados
-    if (i === 0) return true;
-    // Manter se a diferença é significativa (>10% do maior preço encontrado)
-    const maxSoFar = Math.max(...prices.slice(0, i).map(p => p.price));
-    return Math.abs(p.price - maxSoFar) > maxSoFar * 0.1;
-  });
+  // Se encontrou apenas um preço, e temos quantidade > 1, pode ser atacado
+  if (pricesFound.length === 1) {
+    const singlePrice = pricesFound[0];
 
-  // Se temos apenas um preço, retorna como varejo
-  if (uniquePrices.length === 1) {
+    // Se tem quantidade detectada e o preço parece ser por unidade maior,
+    // considerar como preço de atacado
+    if (qty > 1) {
+      return {
+        retail: {
+          type: 'retail',
+          price: singlePrice.value * qty, // Calcular preço total se comprar qty unidades
+          label: singlePrice.label
+        },
+        wholesale: {
+          type: 'wholesale',
+          price: singlePrice.value,
+          quantity: qty,
+          unit: unit,
+          label: singlePrice.label
+        },
+        primaryPrice: singlePrice.value
+      };
+    }
+
     return {
       retail: {
         type: 'retail',
-        price: uniquePrices[0].price,
-        label: uniquePrices[0].label
+        price: singlePrice.value,
+        label: singlePrice.label
       },
-      primaryPrice: uniquePrices[0].price
+      primaryPrice: singlePrice.value
     };
   }
 
-  // Se temos dois preços, determinar varejo/atacado
-  if (uniquePrices.length >= 2) {
-    // O preço MAIS ALTOS é o varejo
-    // O preço MAIS BAIXO é o atacado
-    const sorted = uniquePrices.sort((a, b) => b.price - a.price);
-    const higherPrice = sorted[0];
-    const lowerPrice = sorted[1];
+  // Se encontrou dois ou mais preços, classificar como varejo/atacado
+  if (pricesFound.length >= 2) {
+    // Estratégia: usar os primeiros 2 preços encontrados na ordem de leitura do texto
+    // Isso evita que totais calculados (ex: 9,99 * 6 = 59,94) sejam confundidos
+    const firstPrice = pricesFound[0];
+    const secondPrice = pricesFound[1];
 
-    // Procurar quantidade mínima - procurar especificamente na linha do preço mais baixo (atacado)
-    // e também nas linhas adjacentes, procurando por padrões como "6UN", "6 un", "FD6", "12un", "5kg"
-    let qty = 1;
-    let unit = 'un';
+    // Verificar se há quantidade detectada
+    const hasQuantity = qty > 1;
 
-    // Procurar quantidade especificamente nas linhas próximas ao preço atacado, não em todas as linhas
-    const lowerPriceLine = lines[lowerPrice.lineIndex];
+    // O primeiro preço encontrado é geralmente o varejo (preço por unidade única)
+    // O segundo preço encontrado é geralmente o atacado (preço por unidade em quantidade)
+    let retailPrice = firstPrice.value;
+    let wholesalePriceVal = secondPrice.value;
+    let retailLabel = firstPrice.label;
+    let wholesaleLabel = secondPrice.label;
 
-    // 1. Procurar por "FD6", "FARDO 6", etc. - padrão comum em etiquetas de supermercado
-    const textLower = text.toLowerCase();
-    const fdMatch = textLower.match(/fd\s*(\d{1,3})/i);
-    if (fdMatch) {
-      qty = parseInt(fdMatch[1], 10);
-      unit = 'un';
-    } else {
-      // 2. Procurar por "6UN", "6 un", "12 un" - padrão "número + un"
-      const unQtyPattern = /(\d{1,3})\s*un\b/i;
-      const unMatch = lowerPriceLine?.match(unQtyPattern);
-      if (unMatch) {
-        const num = parseInt(unMatch[1], 10);
-        if (num > 1) {
-          qty = num;
-          unit = 'un';
-        }
-      }
-
-      // 3. Procurar por "5kg", "1kg", etc. - padrão "número + kg/g/l/ml"
-      if (qty === 1) {
-        const unitQtyPattern = /(\d{1,3})\s*(kg|g|l|ml)/i;
-        const lowerLineForQty = lowerPriceLine || '';
-
-        // Primeiro na linha do preço atacado
-        const unitMatch = lowerLineForQty.match(unitQtyPattern);
-        if (unitMatch) {
-          const num = parseInt(unitMatch[1], 10);
-          if (num > 1) {
-            qty = num;
-            const foundUnit = unitMatch[2]?.toLowerCase();
-            if (foundUnit) {
-              unit = foundUnit;
-            }
-          }
-        }
-
-        // Se não encontrou, procurar em linhas adjacentes
-        if (qty === 1) {
-          for (const offset of [-1, 1]) {
-            const adjLineIndex = lowerPrice.lineIndex + offset;
-            if (adjLineIndex >= 0 && adjLineIndex < lines.length) {
-              const adjLine = lines[adjLineIndex];
-              const adjMatch = adjLine.match(unitQtyPattern);
-              if (adjMatch) {
-                const num = parseInt(adjMatch[1], 10);
-                if (num > 1) {
-                  qty = num;
-                  const foundUnit = adjMatch[2]?.toLowerCase();
-                  if (foundUnit) {
-                    unit = foundUnit;
-                  }
-                  break;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // 4. Procurar por "X kg" ou "X un" em linhas curtas próximas
-      if (qty === 1) {
-        for (const offset of [-1, 0, 1]) {
-          const adjLineIndex = lowerPrice.lineIndex + offset;
-          if (adjLineIndex >= 0 && adjLineIndex < lines.length) {
-            const adjLine = lines[adjLineIndex];
-            // Linhas curtas com quantidade + unidade
-            if (adjLine.length <= 10 && !adjLine.toLowerCase().includes('r$')) {
-              const shortQtyPattern = /(\d{1,3})\s*(un|kg|g|l|ml)/i;
-              const shortMatch = adjLine.match(shortQtyPattern);
-              if (shortMatch) {
-                const num = parseInt(shortMatch[1], 10);
-                if (num > 1) {
-                  qty = num;
-                  const foundUnit = shortMatch[2]?.toLowerCase();
-                  if (foundUnit) {
-                    unit = foundUnit;
-                  }
-                  break;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // 5. Busca global de quantidade no texto (quando preços estão em linha única)
-      // Padrões: "6 un", "6UN", "6 unds", "6 unidades", "6 un.", "FD6", "12un", "5kg"
-      if (qty === 1) {
-        const globalQtyPatterns = [
-          /(\d{1,3})\s*unds?/i,      // 6 unds, 6 unidades
-          /compra mínima\s+(\d{1,3})/i, // "compra mínima 6"
-          /mínimo\s+(\d{1,3})/i,      // "mínimo 6"
-          /(\d{1,3})\s*x\s*(un|kg|g|l|ml)/i, // 6x10kg
-        ];
-
-        for (const pattern of globalQtyPatterns) {
-          const globalMatch = text.match(pattern);
-          if (globalMatch) {
-            const num = parseInt(globalMatch[1], 10);
-            if (num > 1) {
-              qty = num;
-              // Extrair unidade se disponível
-              const unitMatch = globalMatch[2]?.toLowerCase();
-              if (unitMatch) {
-                unit = unitMatch;
-              }
-              break;
-            }
-          }
-        }
-      }
-
-      // Verificar se a diferença justifica considerar atacado (> 5%)
-      const isAtacado = lowerPrice.price < higherPrice.price * 0.95 && qty > 1;
+    // Se o segundo preço for maior que o primeiro, pode ser o contrário
+    // (formato atípico), então usar o maior como varejo
+    if (secondPrice.value > firstPrice.value) {
+      retailPrice = secondPrice.value;
+      wholesalePriceVal = firstPrice.value;
+      retailLabel = secondPrice.label;
+      wholesaleLabel = firstPrice.label;
+    }
 
     const result: DetectedPrices = {
       retail: {
         type: 'retail',
-        price: higherPrice.price,
-        label: higherPrice.label
+        price: retailPrice,
+        label: retailLabel
       },
-      primaryPrice: higherPrice.price
+      primaryPrice: retailPrice
     };
+
+    // Se a diferença entre preços é significativa (>10%) e temos quantidade
+    const isAtacado = wholesalePriceVal < retailPrice * 0.9 && hasQuantity;
 
     if (isAtacado) {
       result.wholesale = {
         type: 'wholesale',
-        price: lowerPrice.price,
+        price: wholesalePriceVal,
         quantity: qty,
         unit: unit,
-        label: lowerPrice.label
+        label: wholesaleLabel
       };
     }
 
     return result;
-    }
   }
 
   // Caso padrão: nenhum preço encontrado
@@ -773,7 +656,7 @@ export async function processImage(
       reader.readAsDataURL(file);
     });
 
-    // Processamento OCR
+    // Processamento OCR com progresso detalhado
     const { data: ocrResult } = await Tesseract.recognize(
       imageData,
       'por', // idioma português
@@ -786,14 +669,23 @@ export async function processImage(
 
     const rawText = ocrResult.text.trim();
 
+    // Limpar texto de caracteres estranhos que podem estar embutidos com preços
+    const cleanedText = rawText
+      .replace(/\s*\)\s*/g, ' ')  // Remover parênteses direitos
+      .replace(/\s*\(\s*/g, ' ')  // Remover parênteses esquerdos
+      .replace(/["']/g, ' ')      // Remover aspas
+      .replace(/%\s*\)/g, ' ')    // Remover padrões como "2%)"
+      .replace(/\s+/g, ' ')       // Normalizar múltiplos espaços
+      .trim();
+
     // Extrair dados
     const price = extractPrice(rawText);
     const productName = extractProductName(rawText);
     const unit = extractUnit(rawText);
     const brand = extractBrand(rawText);
 
-    // Detectar preços múltiplos (varejo e atacado)
-    const detectedPrices = detectMultiplePrices(rawText);
+    // Detectar preços múltiplos (varejo e atacado) - usar texto limpo
+    const detectedPrices = detectMultiplePrices(cleanedText);
 
     // Calcular confiança baseada na qualidade do OCR
     const confidence = ocrResult.confidence;
@@ -803,14 +695,20 @@ export async function processImage(
     }
 
     // Se não encontrar preço, usa 0 (precisa ser ajustado manualmente)
-    const finalPrice = detectedPrices.primaryPrice > 0 ? detectedPrices.primaryPrice : (price ?? 0);
+    // Priorizar preço de atacado se encontrado (mais vantajoso)
+    const finalPrice = detectedPrices.wholesale?.price
+      || detectedPrices.primaryPrice
+      || (price ?? 0);
+
+    // Determinar a unidade correta - priorizar atacado se houver
+    const finalUnit = detectedPrices.wholesale?.unit || unit || 'un';
 
     return {
       rawText,
       productName,
       brand: brand ?? undefined,
       price: finalPrice,
-      unit: unit ?? 'un',
+      unit: finalUnit,
       confidence,
       detectedPrices: detectedPrices.retail || detectedPrices.wholesale ? detectedPrices : undefined
     };

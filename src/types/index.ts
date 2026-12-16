@@ -92,6 +92,8 @@ export interface LabelData {
   confidence: number;
   // Preços detectados - para permitir escolha entre varejo e atacado
   detectedPrices?: DetectedPrices;
+  // Tipo de preço selecionado pelo usuário
+  selectedPriceType?: 'retail' | 'wholesale';
 }
 
 // Preço de varejo (preço normal da loja)

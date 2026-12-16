@@ -64,14 +64,18 @@ export class AIAnalysisService {
               progress: 0.3 + (info.progress * 0.5),
               status: info.status
             });
-          },
-          tessedit_char_whitelist: '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzáéíóúãõçâêîôûñàèìòùÿäëïöüR$€.,: -_\n'
+          }
         }
       );
 
       onProgress?.({ progress: 0.9, status: 'Analisando padrões com IA avançada...' });
 
-      const rawText = ocrResult.text.trim();
+      // Limpar texto de caracteres estranhos que podem estar embutidos com preços
+      const rawText = ocrResult.text.trim()
+        .replace(/\s*\)\s*/g, ' ')  // Remover parênteses direitos seguidos
+        .replace(/\s*\(\s*/g, ' ')  // Remover parênteses esquerdos seguidos
+        .replace(/\s+/g, ' ')       // Normalizar múltiplos espaços
+        .trim();
       const analysis = await this.analyzeText(rawText);
 
       return {
@@ -142,19 +146,34 @@ export class AIAnalysisService {
       .filter(l => l.length > 0 && l.length <= 100)
       .filter(l => !l.includes('R$') && !l.toLowerCase().includes('unidade') && !l.toLowerCase().match(/^\d+\s*(un|kg|g|l|ml)$/) && !l.toLowerCase().match(/^[a-z]+\s*\d+\s*(kg|g|l|ml)$/i) && !l.toLowerCase().match(/^\d+$/));
 
+    // Filtrar linhas que são claramente preços ou quantidades
+    const filteredLines = lines.filter(l => {
+      const lower = l.toLowerCase();
+      // Ignorar linhas que são apenas preços numéricos
+      if (/^\d{1,3}[,.]?\d{2}$/.test(l)) return false;
+      // Ignorar porcentagens isoladas
+      if (/^\d+%$/.test(l)) return false;
+      return true;
+    });
+
     // Procurar por linha que parece ser o nome principal
-    for (const line of lines) {
+    for (const line of filteredLines) {
       // Verificar se é um nome de produto plausível
       if (line.length >= 3 && line.length <= 60) {
         // Não deve começar com número (exceto se for parte do nome como "2% Carboidratos")
         if (!/^\d/.test(line) || line.toLowerCase().includes('%')) {
+          // Não deve ser um título de seção
+          const lower = line.toLowerCase();
+          if (lower.includes('preço por') || lower.includes('por unidade') || lower.includes('unidades') || lower.includes('etiqueta')) {
+            continue;
+          }
           return line;
         }
       }
     }
 
     // Fallback: usar a primeira linha significativa
-    return lines.find(l => l.length > 0) || 'Produto não identificado';
+    return filteredLines.find(l => l.length > 0) || 'Produto não identificado';
   }
 
   /**
@@ -206,18 +225,66 @@ export class AIAnalysisService {
       unit?: string;
     }> = [];
 
-    const pricePattern = /(\d{1,3}(?:\.\d{3})?[,.]\d{2})/g;
+    const textLower = text.toLowerCase();
+
+    // Limpar texto de caracteres estranhos
+    const cleanedText = text.replace(/\s*\)\s*/g, ' ').replace(/\s*\(\s*/g, ' ');
+
+    // Padrões de preço - considerar vírgula como decimal BR, mas também ponto como erro OCR
+    const pricePatterns = [
+      // Formato com R$: R$ 1,19, R$1,19, R$ 1.19 (erro OCR)
+      /(?:R\\$\\s*)(\d{1,3}(?:\.\d{3})?[,.]\d{2})/gi,
+      // Formato apenas com vírgula: 1,19, 12,49
+      /(?<!\d)(\d{1,3}(?:\.\d{3})?,\d{2})(?!\d)/gi,
+      // Formato com ponto (erro OCR que converte vírgula): 1.19 -> 1,19
+      /(?<!\d)(\d{1,3}\.\d{2})(?!\d)/gi
+    ];
+
     const pricesFound: Array<{ label: string; value: number; lineIndex: number }> = [];
 
-    // Encontrar todos os preços
-    let match;
-    const textForMatch = text;
-    while ((match = pricePattern.exec(textForMatch)) !== null) {
-      const label = match[1];
-      const value = this.parsePriceToCents(label);
-      if (value !== null && value > 0) {
-        const lineIndex = text.substring(0, match.index).split('\n').length - 1;
-        pricesFound.push({ label, value, lineIndex });
+    for (const pattern of pricePatterns) {
+      let match;
+      while ((match = pattern.exec(cleanedText)) !== null) {
+        const label = match[1];
+        const value = this.parsePriceToCents(label);
+        if (value !== null && value > 0) {
+          const lineIndex = cleanedText.substring(0, match.index).split('\n').length - 1;
+          // Evitar duplicatas
+          if (!pricesFound.some(p => p.value === value && p.lineIndex === lineIndex)) {
+            pricesFound.push({ label, value, lineIndex });
+          }
+        }
+      }
+    }
+
+    // Extrair quantidade
+    let qty = 1;
+    let unit = 'un';
+
+    // 1. Procurar por "6UN", "6 un", "12 un", "6 unidades", "12 UNIDADES"
+    const unQtyMatch = cleanedText.match(/(\d{1,3})\s*(?:un|unid|unidade|unidades)\b/i);
+    if (unQtyMatch) {
+      const num = parseInt(unQtyMatch[1], 10);
+      if (num > 1) {
+        qty = num;
+        unit = 'un';
+      }
+    }
+
+    // 2. Procurar por "FD6", "FARDO 6"
+    const fdMatch = textLower.match(/fd\s*(\d{1,3})/i);
+    if (fdMatch) {
+      qty = parseInt(fdMatch[1], 10);
+      unit = 'un';
+    }
+
+    // 3. Procurar por "6kg", "500g", "2L"
+    const weightQtyMatch = cleanedText.match(/(\d{1,3})\s*(kg|g|l|ml)/i);
+    if (weightQtyMatch) {
+      const num = parseInt(weightQtyMatch[1], 10);
+      if (num > 1) {
+        qty = num;
+        unit = weightQtyMatch[2].toLowerCase();
       }
     }
 
@@ -231,37 +298,34 @@ export class AIAnalysisService {
     } else if (pricesFound.length >= 2) {
       // Dois ou mais preços - classificar por valor
       const sorted = [...pricesFound].sort((a, b) => a.value - b.value);
-
-      // Preço mais baixo é atacado (se houver quantidade > 1)
       const lowerPrice = sorted[0];
+      const higherPrice = sorted[sorted.length - 1];
 
-      // Procurar quantidade
-      const qtyMatch = text.match(/(\d{1,3})\s*(un|kg|g|l|ml)/i);
-      const quantity = qtyMatch ? parseInt(qtyMatch[1], 10) : 1;
+      // O preço MAIS ALTOS é o varejo
+      // O preço MAIS BAIXO é o atacado (se houver quantidade)
+      const isAtacado = lowerPrice.value < higherPrice.value * 0.9 && qty > 1;
 
-      if (lowerPrice.value < sorted[1].value * 0.95 && quantity > 1) {
+      if (isAtacado) {
         prices.push({
           value: lowerPrice.value,
           type: 'wholesale',
           label: lowerPrice.label,
-          quantity,
-          unit: qtyMatch?.[2]?.toLowerCase() || 'un'
+          quantity: qty,
+          unit: unit
+        });
+        prices.push({
+          value: higherPrice.value,
+          type: 'retail',
+          label: higherPrice.label
         });
       } else {
+        // Apenas preço de varejo
         prices.push({
-          value: lowerPrice.value,
-          type: 'calculated',
-          label: lowerPrice.label
+          value: higherPrice.value,
+          type: 'retail',
+          label: higherPrice.label
         });
       }
-
-      // Preço mais alto é varejo
-      const higherPrice = sorted[sorted.length - 1];
-      prices.push({
-        value: higherPrice.value,
-        type: 'retail',
-        label: higherPrice.label
-      });
     }
 
     return prices;
@@ -328,36 +392,43 @@ export class AIAnalysisService {
    * Converte resultado da análise de IA para LabelData
    */
   toLabelData(result: AIAnalysisResult): LabelData {
-    const primaryPrice = result.prices.find(p => p.type === 'retail')?.value
-      || result.prices[0]?.value
-      || 0;
+    const wholesalePrice = result.prices.find(p => p.type === 'wholesale')?.value;
+    const retailPrice = result.prices.find(p => p.type === 'retail')?.value;
 
+    // O preço principal deve ser o varejo (preço por unidade única),
+    // não o atacado. O atacado é uma opção adicional.
+    const primaryPrice = retailPrice || wholesalePrice || result.prices[0]?.value || 0;
+
+    // Construir objeto de preços detectados
     const detectedPrices: DetectedPrices = {
       primaryPrice,
-      retail: result.prices.find(p => p.type === 'retail')
+      retail: retailPrice
         ? {
             type: 'retail',
-            price: result.prices.find(p => p.type === 'retail')!.value,
+            price: retailPrice,
             label: result.prices.find(p => p.type === 'retail')!.label
           }
         : undefined,
-      wholesale: result.prices.find(p => p.type === 'wholesale')
+      wholesale: wholesalePrice
         ? {
             type: 'wholesale',
-            price: result.prices.find(p => p.type === 'wholesale')!.value,
-            quantity: result.prices.find(p => p.type === 'wholesale')!.quantity || 1,
-            unit: result.prices.find(p => p.type === 'wholesale')!.unit || 'un',
+            price: wholesalePrice,
+            quantity: result.prices.find(p => p.type === 'wholesale')?.quantity || 1,
+            unit: result.prices.find(p => p.type === 'wholesale')?.unit || 'un',
             label: result.prices.find(p => p.type === 'wholesale')!.label
           }
         : undefined
     };
+
+    // Determinar a unidade correta - priorizar varejo ou unidade principal do resultado
+    const unit = result.prices.find(p => p.type === 'retail')?.unit || result.unit;
 
     return {
       rawText: result.rawText,
       productName: result.productName,
       brand: result.brand,
       price: primaryPrice,
-      unit: result.unit as any,
+      unit: unit as any,
       confidence: result.confidence,
       detectedPrices: detectedPrices.retail || detectedPrices.wholesale ? detectedPrices : undefined
     };

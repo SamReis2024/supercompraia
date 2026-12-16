@@ -116,7 +116,7 @@ export default function Camera() {
         const aiResult = await aiAnalysisService.analyzeImage(file, (m) => {
           console.log(`AI Analysis: ${m.status} - ${Math.round(m.progress * 100)}%`);
         });
-        setProcessedData(aiResult.toLabelData());
+        setProcessedData(aiAnalysisService.toLabelData(aiResult));
       } else {
         // Usar OCR padrão
         const data = await processImage(file, (m) => {

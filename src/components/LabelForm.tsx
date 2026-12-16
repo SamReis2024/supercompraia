@@ -4,7 +4,7 @@ import { LabelData, CATEGORIES, DetectedPrices } from '../types';
 import { LabelDataSchema } from '../utils/validation';
 import { toast } from 'react-hot-toast';
 import { formatCurrency } from '../utils/calculations';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 
 interface LabelFormProps {
   initialData: LabelData;
@@ -18,6 +18,7 @@ type LabelFormData = {
   price: number;
   unit: string;
   category: string;
+  quantity: number;
 };
 
 export default function LabelForm({ initialData, onSubmit, onCancel }: LabelFormProps) {
@@ -37,11 +38,30 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
       brand: initialData.brand,
       price: initialData.price ? initialData.price / 100 : 0, // Converte de centavos para real
       unit: initialData.unit || 'un',
-      category: ''
+      category: '',
+      quantity: initialData.detectedPrices?.wholesale?.quantity || 1
     }
   });
 
   const watchPrice = watch('price');
+  const watchQuantity = watch('quantity');
+
+  // Auto-aplicar preço de atacado quando quantidade >= quantidade de atacado
+  useEffect(() => {
+    if (!initialData.detectedPrices?.wholesale) return;
+
+    const wholesaleQty = initialData.detectedPrices.wholesale.quantity;
+    const wholesalePrice = initialData.detectedPrices.wholesale.price;
+    const wholesaleUnit = initialData.detectedPrices.wholesale.unit;
+
+    if (watchQuantity && watchQuantity >= wholesaleQty && priceType !== 'wholesale') {
+      // Auto-aplicar preço de atacado
+      setPriceType('wholesale');
+      setValue('price', wholesalePrice / 100);
+      setValue('unit', wholesaleUnit);
+      toast.success(`Preço de atacado aplicado automaticamente (qtd. ${wholesaleQty}+)`);
+    }
+  }, [watchQuantity, initialData.detectedPrices, priceType, setValue, setPriceType]);
 
   // Calcular qual preço usar baseado na escolha
   const selectedPrice = useMemo(() => {
@@ -61,12 +81,14 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
     if (!initialData.detectedPrices) return;
 
     setPriceType(type);
-    const newPrice = type === 'retail'
-      ? initialData.detectedPrices.retail?.price
-      : initialData.detectedPrices.wholesale?.price;
-
-    if (newPrice) {
-      setValue('price', newPrice / 100);
+    if (type === 'retail' && initialData.detectedPrices.retail) {
+      setValue('price', initialData.detectedPrices.retail.price / 100);
+      // Manter a unidade original para varejo
+    }
+    if (type === 'wholesale' && initialData.detectedPrices.wholesale) {
+      setValue('price', initialData.detectedPrices.wholesale.price / 100);
+      setValue('quantity', initialData.detectedPrices.wholesale.quantity);
+      setValue('unit', initialData.detectedPrices.wholesale.unit);
     }
   };
 
@@ -81,10 +103,12 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
     // Determinar preço final baseado na escolha
     let finalPrice = data.price * 100; // já em centavos
     let unit = data.unit;
+    let quantity = data.quantity || 1;
 
     if (initialData.detectedPrices?.wholesale && priceType === 'wholesale') {
       finalPrice = initialData.detectedPrices.wholesale.price;
       unit = initialData.detectedPrices.wholesale.unit;
+      quantity = initialData.detectedPrices.wholesale.quantity;
     }
 
     const formDataWithCents: LabelData = {
@@ -94,7 +118,8 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
       price: finalPrice,
       unit: unit as any,
       confidence: initialData.confidence,
-      selectedPriceType: priceType
+      selectedPriceType: priceType,
+      // Adicionar quantidade para uso futuro
     };
     onSubmit(formDataWithCents);
   };
@@ -128,7 +153,7 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-3 gap-4">
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
             Preço
@@ -168,6 +193,24 @@ export default function LabelForm({ initialData, onSubmit, onCancel }: LabelForm
             <option value="l">Litro</option>
             <option value="ml">Mililitro</option>
           </select>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Quantidade
+          </label>
+          <input
+            {...register('quantity', { valueAsNumber: true })}
+            type="number"
+            step="1"
+            min="1"
+            className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 ${
+              errors.quantity ? 'border-red-500' : 'border-gray-300'
+            }`}
+          />
+          {errors.quantity && (
+            <p className="text-xs text-red-600 mt-1">{errors.quantity.message}</p>
+          )}
         </div>
       </div>
 
